@@ -1,11 +1,15 @@
 {
-  "operator":"local-editor",
-  "cooldown_seconds":15,
-  "timeout_seconds":1800,
-  "qa":{"asr":"base","speaker":"speechbrain/spkrec-ecapa-voxceleb","meter2":null,"voice_min":0.45,"text_min":0.94,"margin":0.04},
-  "models":{
-    "baseline":{"engine":"f5","weights":"models/base.safetensors","vocab":"models/base.txt","device":"cpu","seed":42},
-    "rl":{"engine":"espeech","weights":"models/espeech_tts_rlv2.pt","vocab":"models/vocab.txt","device":"cpu","seed":42},
-    "fish":{"engine":"s2","weights":"models/s2.gguf","binary":"bin/s2.exe"}
-  }
+  "operator": "local-editor",
+  "cooldown_seconds": 15,
+  "timeout_seconds": 1800,
+  "qa": {
+    "asr": "base",
+    "speaker": "speechbrain/spkrec-ecapa-voxceleb",
+    "meter2": null,
+    "voice_min": 0.45,
+    "text_min": 0.94,
+    "margin": 0.04
+  },
+  "models": {},
+  "selected_models": []
 }

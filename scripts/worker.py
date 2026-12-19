@@ -13,18 +13,31 @@ def ff(*args):
 def synth(folder,j):
     m,c,r=j['model'],j['cue'],j['ref']
     ref=folder/'ref.wav'
-    ff('-i',r['audio'],'-ac',1,'-ar',24000,'-c:a','pcm_s16le',ref)
-    with wave.open(str(ref)) as w:
-        duration=w.getnframes()/w.getframerate()
-    if not .7<=duration<=11.5 or not r['text'].strip():
-        raise ValueError('Prepare a complete, transcribed reference of 0.7–11.5 s')
+    if m['engine']!='silero':
+        ff('-i',r['audio'],'-ac',1,'-ar',24000,'-c:a','pcm_s16le',ref)
+        with wave.open(str(ref)) as w:
+            duration=w.getnframes()/w.getframerate()
+        if not .7<=duration<=11.5 or not r['text'].strip():
+            raise ValueError('Prepare a complete, transcribed reference of 0.7–11.5 s')
     out=folder/'raw.wav'
     engine=m['engine']
-    if engine=='s2':
+    if engine=='silero':
+        import torch, soundfile as sf
+        torch.set_num_threads(1)
+        voice=r.get('silero_voice')
+        if voice not in ('aidar','baya','kseniya','xenia','eugene'):
+            raise ValueError('Choose silero_voice explicitly in the speaker entry')
+        if sha(m['weights'])!=m['sha256']:raise ValueError('Changed Silero file')
+        model=torch.package.PackageImporter(m['weights']).load_pickle('tts_models','model')
+        model.to(torch.device('cpu'))
+        y=model.apply_tts(text=c['spoken'],speaker=voice,sample_rate=24000)
+        sf.write(out,y.detach().cpu().numpy(),24000)
+    elif engine=='s2':
         text=c.get('directed',c['spoken'])
         if re.sub(r'\[[^][]+\]','',text).split()!=c['spoken'].split():
             raise ValueError('Directions changed the words')
         subprocess.run([str(Path(m['binary']).resolve()),'--model',m['weights'],'--threads','1',
+                        '--tokenizer',m.get('tokenizer',str(Path(m['weights']).with_name('tokenizer.json'))),
                         '--gpu-layers','0','--prompt-audio',str(ref),'--prompt-text',r['text'],
                         '--text',text,'--output',str(out)],check=True)
     elif engine in ('f5','espeech'):
@@ -45,7 +58,7 @@ def synth(folder,j):
             seed_everything(m.get('seed',42))
             arch=dict(dim=1024,depth=22,heads=16,ff_mult=2,text_dim=512,conv_layers=4)
             model=load_model(DiT,arch,m['weights'],vocab_file=m['vocab'],device=m['device'])
-            vocoder=load_vocoder(device=m['device'])
+            vocoder=load_vocoder(is_local=bool(m.get('vocoder')),local_path=m.get('vocoder',''),device=m['device'])
             audio,transcript=preprocess_ref_audio_text(str(ref),r.get('marked',r['text']))
             y,sr,_=infer_process(audio,transcript,c['marked'],model,vocoder,device=m['device'],**options)
         sf.write(out,y,sr)
@@ -54,7 +67,7 @@ def synth(folder,j):
 
 def render(folder,channel):
     radio='highpass=f=300:poles=2,lowpass=f=3500:poles=2,acompressor=threshold=0.1:ratio=3:attack=5:release=65'
-    if channel=='radio':
+    if channel=='radio' and (folder/'ref.wav').exists():
         ff('-i',folder/'ref.wav','-af',radio,folder/'matched.wav')
     filters=(radio+',' if channel=='radio' else '')+'loudnorm=I=-18:TP=-2:LRA=9'
     ff('-i',folder/'raw.wav','-af',filters,'-ac',1,'-ar',44100,'-c:a','libmp3lame','-b:a','128k',folder/'final.mp3')
@@ -73,7 +86,8 @@ def metrics(folder,j,heard,voice,raw_voice,stress):
     if not actual or sim<p['text_min']:issues.append('transcript')
     if re.search('[a-z]',actual) and not re.search('[a-z]',target):issues.append('unexpected_latin')
     if actual.split()[-1:]!=target.split()[-1:]:issues.append('ending')
-    if min(voice,raw_voice)<p['voice_min']:issues.append('voice')
+    if voice is None:warnings.append('stock_voice_no_similarity')
+    elif min(voice,raw_voice)<p['voice_min']:issues.append('voice')
     peak=float(np.max(np.abs(x)))
     if not .03<peak<.999:issues.append('level')
     if np.max(np.abs(x[-int(.02*sr):]))>.04:warnings.append('inspect_tail')
@@ -92,13 +106,12 @@ def metrics(folder,j,heard,voice,raw_voice,stress):
     elif stress:issues.append('stress_or_alignment')
     return dict(asr=heard,similarity=sim,voice=voice,raw_voice=raw_voice,peak=peak,seconds=len(x)/sr,
                 syllables_per_sec=pace,pitch_span_st=span,stress_flags=stress,issues=issues,warnings=warnings,
-                score=round(.55*sim+.30*voice+.15*raw_voice,5))
+                score=round(.55*sim+.30*(voice or 0)+.15*(raw_voice or 0),5))
 
 def evaluate(folder,j):
     import torch, soundfile as sf
     torch.set_num_threads(1)
     from faster_whisper import WhisperModel
-    from speechbrain.inference.speaker import EncoderClassifier
     import torchaudio
     c,p=j['cue'],j['policy']
     render(folder,c['channel'])
@@ -106,17 +119,32 @@ def evaluate(folder,j):
     segments,_=asr.transcribe(str(folder/'decoded.wav'),language='ru',condition_on_previous_text=False)
     heard=' '.join(s.text.strip() for s in segments)
     del asr
-    speaker=EncoderClassifier.from_hparams(source=p['speaker'],savedir='.cache/speaker')
+    stock=j['model']['engine']=='silero'
+    if stock:pass
+    elif Path(p['speaker']).is_file():
+        from speechbrain.lobes.models.ECAPA_TDNN import ECAPA_TDNN
+        from speechbrain.lobes.features import Fbank
+        from speechbrain.processing.features import InputNormalization
+        network=ECAPA_TDNN(input_size=80,channels=[1024,1024,1024,1024,3072],
+            kernel_sizes=[5,3,3,3,1],dilations=[1,2,3,4,1],attention_channels=128,lin_neurons=192).eval()
+        network.load_state_dict(torch.load(p['speaker'],map_location='cpu',weights_only=True))
+        bank=Fbank(n_mels=80)
+        normalize=InputNormalization(norm_type='sentence',std_norm=False)
+        def encode(wav):
+            with torch.inference_mode():return network(normalize(bank(wav),torch.ones(1)))
+    else:
+        from speechbrain.inference.speaker import EncoderClassifier
+        encode=EncoderClassifier.from_hparams(source=p['speaker'],savedir='.cache/speaker').encode_batch
     def emb(name):
         x,sr=sf.read(folder/name,dtype='float32',always_2d=True)
         mono=torch.from_numpy(x.mean(axis=1)).unsqueeze(0)
-        return speaker.encode_batch(torchaudio.functional.resample(mono,sr,16000)).flatten()
+        return encode(torchaudio.functional.resample(mono,sr,16000)).flatten()
     def cosine(a,b):
         v=float(torch.cosine_similarity(emb(a),emb(b),dim=0))
         if not math.isfinite(v):raise ValueError('Invalid voice embedding')
         return v
-    raw=cosine('raw.wav','ref.wav')
-    voice=cosine('decoded.wav','matched.wav' if c['channel']=='radio' else 'ref.wav')
+    raw=None if stock else cosine('raw.wav','ref.wav')
+    voice=None if stock else cosine('decoded.wav','matched.wav' if c['channel']=='radio' else 'ref.wav')
     flags=None
     if p.get('meter2'):
         base=Path(p['meter2']).resolve()
@@ -141,6 +169,7 @@ if __name__=='__main__':
     parser.add_argument('folder',type=Path)
     args=parser.parse_args()
     phase,folder=args.phase,args.folder
+    if phase=='qa':sys.path.extend(read('local.json').get('extra_paths',[]))
     job=read(folder/'job.json')
     for f,h in job['hashes'].items():
         if sha(f)!=h:raise ValueError('Changed input '+f)

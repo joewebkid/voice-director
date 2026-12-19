@@ -35,7 +35,8 @@ class TestDirector(unittest.TestCase):
                     try:d.main()
                     finally:os.chdir(previous)
             root=Path(temp)
-            cli('init')
+            with patch.dict(os.environ,{'VOICE_DIRECTOR_HOME':temp}):
+                cli('init')
             cli('plan')
             scene=d.read(root/'scene.json')
             cfg=d.read(root/'local.json')

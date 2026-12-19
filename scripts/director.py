@@ -84,7 +84,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('action',choices=['init','plan','run','report','pick','feedback'])
     parser.add_argument('project',type=Path)
-    parser.add_argument('--models',nargs='+')
+    parser.add_argument('--models',nargs='+',help='Any nonempty subset of installed IDs')
     parser.add_argument('--accent',action='store_true')
     parser.add_argument('--take')
     parser.add_argument('--by')
@@ -93,11 +93,17 @@ def main():
     root=args.project.resolve()
     if args.action=='init':
         root.mkdir(parents=True,exist_ok=True)
-        for f in ('scene.json','local.json'):
-            if not (root/f).exists(): shutil.copyfile(HERE.parent/'examples'/f,root/f)
+        profile=Path(os.environ.get('VOICE_DIRECTOR_HOME',Path.home()/'.voice-director'))/'profile.json'
+        if not (root/'scene.json').exists():shutil.copyfile(HERE.parent/'examples/scene.json',root/'scene.json')
+        if not (root/'local.json').exists():
+            shutil.copyfile(profile if profile.exists() else HERE.parent/'examples/local.json',root/'local.json')
         return
     os.chdir(root)
     cfg=read('local.json')
+    if cfg.get('ffmpeg'):
+        os.environ['FFMPEG']=cfg['ffmpeg']
+        os.environ['PATH']=str(Path(cfg['ffmpeg']).parent)+os.pathsep+os.environ['PATH']
+    sys.path.extend(cfg.get('extra_paths',[]))
     scene=read('scene.json')
     cues=scene['cues']
     if len(set(c['id'] for c in cues))!=len(cues):raise ValueError('Duplicate cue')
@@ -110,8 +116,20 @@ def main():
             f.flush()
             os.fsync(f.fileno())
     if args.action=='plan':
+        if cfg.get('accent_python') and Path(sys.executable).absolute()!=Path(cfg['accent_python']).absolute():
+            command=[cfg['accent_python'],'-X','utf8',str(HERE/'director.py'),'plan',str(root)]
+            return subprocess.run(command+(['--accent'] if args.accent else []),check=True)
         accent=None
         if args.accent:
+            import onnxruntime as ort
+            create_session=ort.InferenceSession
+            def bounded_session(*args,**kwargs):
+                if len(args)<2 and 'sess_options' not in kwargs:
+                    opts=ort.SessionOptions()
+                    opts.intra_op_num_threads=opts.inter_op_num_threads=1
+                    kwargs['sess_options']=opts
+                return create_session(*args,**kwargs)
+            ort.InferenceSession=bounded_session
             from ruaccent import RUAccent
             accent=RUAccent()
             accent.load(omograph_model_size='turbo3.1',use_dictionary=True,tiny_mode=False,device='CPU',**cfg.get('accent_options',{}))
@@ -122,19 +140,22 @@ def main():
     plan=read('plan.json')
     if plan['source']!=key(scene):raise ValueError('Scene changed: plan again')
     versions={c['id']:key([c,scene['voices'][c['speaker']],cfg['qa']]) for c in plan['cues']}
-    if args.action=='run' and cfg.get('qa_python') and Path(sys.executable).resolve()!=Path(cfg['qa_python']).resolve():
-        return subprocess.run([cfg['qa_python'],'-X','utf8',str(HERE/'director.py'),'run',str(root),'--models',*(args.models or [])],check=True)
     if args.action=='run':
-        names=args.models or []
-        if not 2<=len(set(names))==len(names)<=4:parser.error('Explicitly choose 2–4 distinct model IDs')
+        names=args.models or cfg.get('selected_models',[])
+        if not names or len(set(names))!=len(names) or set(names)-set(cfg['models']):
+            parser.error('Choose one or more distinct installed IDs: '+', '.join(cfg['models']))
+        if cfg.get('qa_python') and Path(sys.executable).absolute()!=Path(cfg['qa_python']).absolute():
+            return subprocess.run([cfg['qa_python'],'-X','utf8',str(HERE/'director.py'),'run',str(root),'--models',*names],check=True)
         import filelock
         with filelock.FileLock(cfg.get('lock','voice.lock'),timeout=0):
             for c in plan['cues']:
                 ref=scene['voices'][c['speaker']]
                 for name in names:
                     model=cfg['models'][name]
-                    paths=[ref['audio'],model['weights'],*([model['vocab']] if 'vocab' in model else [])]
+                    paths=[model['weights'],*([model['vocab']] if 'vocab' in model else [])]
+                    if model['engine']!='silero':paths.append(ref['audio'])
                     if model['engine']=='s2':paths.append(model['binary'])
+                    if model.get('tokenizer'):paths.append(model['tokenizer'])
                     job=dict(cue=c,ref=ref,model=model,name=name,hashes={p:sha(p) for p in paths},
                              policy=cfg['qa'],worker=sha(HERE/'worker.py'),director=sha(__file__),operator=cfg['operator'])
                     ident=key(job)
@@ -157,7 +178,7 @@ def main():
                                 subprocess.run([python,'-X','utf8',str(HERE/'worker.py'),phase,str(folder)],
                                     stdout=log,stderr=subprocess.STDOUT,check=True,timeout=cfg.get('timeout_seconds',1800))
                         qa=read(folder/'qa.json')
-                        n=leak(qa['asr'],ref['text'],c['spoken'])
+                        n=0 if model['engine']=='silero' else leak(qa['asr'],ref['text'],c['spoken'])
                         if n:qa['issues'].append('reference_tail')
                         qa['leaked_tokens']=n
                         outputs={p.name:sha(p) for p in folder.iterdir() if p.suffix in ('.wav','.mp3','.json')}

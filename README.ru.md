@@ -2,21 +2,33 @@
 
 [English](README.md) · [Навык Codex](SKILL.md)
 
-Навык сравнивает от двух до четырёх вариантов синтеза на одинаковых русских репликах. Он хранит субтитры отдельно от произношения и режиссуры, проверяет итоговые MP3 и собирает историю решений по персонажам, моделям и каналам связи.
+Навык сравнивает выбранные пользователем модели синтеза на одинаковых русских репликах. Он хранит субтитры отдельно от произношения и режиссуры, проверяет итоговые MP3 и собирает историю решений по персонажам, моделям и каналам связи.
 
-## Установка
+## Установка с выбором моделей
 
-Нужны Python 3.10 или 3.11 и FFmpeg с libmp3lame. Добавьте FFmpeg в PATH или задайте переменную FFMPEG с путём к программе. Пример для PowerShell создаёт рабочую папку вне репозитория. В Linux и macOS используйте ~/.codex/skills, python3.11 и .envs/ИМЯ/bin/python. После установки навыка перезапустите Codex.
+Для Windows нужны Git и Python с venv и pip. В PowerShell выполните команды ниже. Установщик покажет меню. Введите один номер или несколько через запятую. Вы сами определяете число и состав моделей. Пустой выбор отменяет установку.
 
 ```powershell
 git clone https://github.com/joewebkid/voice-director.git "$HOME/.codex/skills/voice-director"
-$skill = "$HOME/.codex/skills/voice-director/scripts"
+$skill = "$HOME/.codex/skills/voice-director"
 $project = "$HOME/voice-work/demo"
-py -3.10 "$skill/director.py" init $project
-py -3.10 "$skill/setup_voice.py" $project --install accent qa f5
+py "$skill/install.py" --project $project
 ```
 
-Установщик создаёт изолированные окружения, проверяет импорт библиотек и сохраняет версии. Понадобятся интернет и несколько гигабайт на диске. При первом запуске библиотеки могут загрузить RUAccent, вокодер, модели распознавания и сравнения голоса. Для готовых окружений укажите qa_python и python каждой модели в local.json. Планирование запускайте через Python с RUAccent. Под конкретную видеокарту может потребоваться своя сборка Torch с CUDA.
+При обычном копировании навыка Codex не выполняет установочные скрипты. При первом обращении к $voice-director он предложит выбор и запустит install.py. При установке вручную из другой папки этот же скрипт сам копирует навык. В Linux и macOS используйте python3 и путь ~/.codex/skills/voice-director.
+
+Установщик готовит Python 3.11 через uv, если запущен вне Python 3.10/3.11. Он создаёт отдельные окружения, подбирает FFmpeg, устанавливает RUAccent и num2words, загружает Whisper и ECAPA, затем нужные веса и словари. Для F5 и ESpeech добавляет Vocos. Для Fish собирает s2.cpp через CMake и загружает GGUF с токенизатором. Для сборки нужен компилятор C++17, например Visual Studio Build Tools с компонентами C++. Компилятор и системные драйверы автоматически не меняются. Нужен интернет и несколько гигабайт на диске. Прерванную загрузку крупных весов можно продолжить той же командой.
+
+Профиль хранится в ~/.voice-director/profile.json. Переменная VOICE_DIRECTOR_HOME меняет каталог. При повторной установке укажите весь желаемый набор. Уже загруженные файлы сохраняются. Перед обновлением local.json существующего проекта создаётся резервная копия. Параметр --reuse принимает путь к совместимому каталогу voice_extract в Windows и использует имеющиеся окружения, веса F5, Vocos, распознавание, FFmpeg и Meter2. Указывайте только доверенный каталог.
+
+```powershell
+py "$skill/install.py" --list
+py "$skill/install.py" --models rl --dry-run
+py "$skill/install.py" --project $project --models baseline rl fish
+py "$skill/install.py" --check
+```
+
+В примере третья команда устанавливает три модели без меню. Можно указать только rl или другую комбинацию. Чтобы добавить Fish к текущему набору, используйте --add --models fish. Для обновления существующего проекта снова укажите --project. Для запуска используется сохранённый выбор. После установки перезапустите Codex.
 
 ## Подготовка диалога
 
@@ -26,30 +38,29 @@ py -3.10 "$skill/setup_voice.py" $project --install accent qa f5
 - В marked можно закрепить произношение. Плюс ставится перед ударной гласной. Сравните «Сколько ст+оит?» и «Он сто+ит». При --accent RUAccent учитывает соседние реплики, если поле marked отсутствует. В примере оба ударения уже заданы. Чтобы проверить предсказание, удалите marked. Проверьте plan.json, внесите поправки в scene.json и повторите планирование.
 - В directed укажите те же слова с актёрскими ремарками в квадратных скобках для S2. F5 получает marked. Уточните формат разметки конкретных весов. Субтитры не должны содержать служебные маркеры.
 
-## Настройка моделей
+## Доступные варианты
 
-Оставьте в local.json только нужные модели. Пути считаются относительно проекта. Используйте доверенные веса и проверьте условия их применения.
-
-| Движок | Что подготовить |
+| ID | Модель |
 |---|---|
-| [F5](https://github.com/SWivid/F5-TTS) | Совместимые русские веса и словарь. Можно указать architecture и локальный vocoder |
-| [ESpeech RL-V2](https://huggingface.co/ESpeech/ESpeech-TTS-1_RL-V2) | Веса DiT и словарь. После установки f5 их можно загрузить командой setup_voice.py PROJECT --fetch-rl |
-| [S2 Pro через s2.cpp](https://github.com/rodrigomatta/s2.cpp) | Отдельно установите или соберите программу, укажите binary и совместимый GGUF. Используется CPU в один поток |
+| baseline | [F5 Russian V2](https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN) |
+| rl | [ESpeech RL-V2](https://huggingface.co/ESpeech/ESpeech-TTS-1_RL-V2) |
+| podcaster | [ESpeech Podcaster](https://huggingface.co/ESpeech/ESpeech-TTS-1_podcaster) |
+| fish / fish-q8 | [S2 Pro Q4_K_M or Q8_0](https://huggingface.co/subspecs/s2-pro-gguf) · [s2.cpp](https://github.com/rodrigomatta/s2.cpp) |
+| v5_ru / v5_6_ru | [Silero Russian](https://github.com/snakers4/silero-models) |
 
-Для четвёртого варианта можно подключить другие совместимые веса под отдельным именем. Поддержка Drama 3 отсутствует. В репозитории нет весов и записей голосов.
+Для Silero укажите silero_voice у персонажа в scene.json. Доступны aidar, baya, kseniya, xenia и eugene. Модель читает spoken собственным голосом, без клонирования. Для неё достаточно silero_voice без audio и text. Оценка сходства голоса отсутствует, поэтому сравнивайте черновые варианты Silero отдельно от клонированных. v5_6_ru дополнительно поддерживает вопросы, акценты и восклицания. Проверяйте условия использования каждой модели. Репозиторий не содержит весов.
 
 ## Сравнение и выбор
 
 ```powershell
-py -3.10 "$skill/setup_voice.py" $project --check
-& "$project/.envs/accent/Scripts/python.exe" "$skill/director.py" plan $project --accent
-& "$project/.envs/qa/Scripts/python.exe" "$skill/director.py" run $project --models baseline rl
-py -3.10 "$skill/director.py" report $project
-py -3.10 "$skill/director.py" feedback $project --take TAKE_HASH --by Editor --note "Rushed ending"
-py -3.10 "$skill/director.py" pick $project --take TAKE_HASH --by Editor --note "Checked stress and ending"
+py "$skill/scripts/director.py" plan $project --accent
+py "$skill/scripts/director.py" run $project
+py "$skill/scripts/director.py" report $project
+py "$skill/scripts/director.py" feedback $project --take TAKE_HASH --by Editor --note "Rushed ending"
+py "$skill/scripts/director.py" pick $project --take TAKE_HASH --by Editor --note "Checked stress and ending"
 ```
 
-Подставьте полный идентификатор дубля из report.json вместо TAKE_HASH. В --by укажите редактора, в --note запишите причину решения. Модели работают по очереди. Между операциями есть пауза. При общей очереди укажите в lock путь к общей блокировке. По умолчанию у каждого проекта своя блокировка. Ограничение числа потоков не гарантирует лимит нагрузки CPU. Для жёстких квот и контроля температуры используйте внешний диспетчер. Навык не устанавливает APK.
+Чтобы выбрать часть установленного набора, добавьте к run параметр --models rl или список имён. Подставьте полный идентификатор дубля из report.json вместо TAKE_HASH. В --by укажите редактора, в --note запишите причину решения. Модели работают по очереди. Между операциями есть пауза. При общей очереди укажите в lock путь к общей блокировке. По умолчанию у каждого проекта своя блокировка. Ограничение числа потоков не гарантирует лимит нагрузки CPU. Для жёстких квот и контроля температуры используйте внешний диспетчер. Навык не устанавливает APK.
 
 Проверки включают независимое распознавание faster-whisper, сравнение текста и последнего слова, поиск хвоста референса в начале, оценку сходства голоса через ECAPA до обработки и после неё, длительность, уровень, диапазон высоты голоса, темп и полосу частот радио. Радиофильтр использует ограничение частот и компрессор. Подозрительное начало отмечается без автоматического вырезания.
 

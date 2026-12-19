@@ -2,23 +2,35 @@
 
 [Русский](README.ru.md) · [Codex skill](SKILL.md)
 
-Compare 2–4 locally configured speech models on the same Russian dialogue. Keep the delivery text, spoken version, stress marks and acting directions separate. Inspect the final MP3, record editorial decisions and compare results by speaker and channel.
+Run one local speech model or compare any number of selected models on the same Russian dialogue. Keep the delivery text, spoken version, stress marks and acting directions separate. Inspect the final MP3, record editorial decisions and compare results by speaker and channel.
 
 The documentation is bilingual. The pronunciation and recognition workflow targets Russian.
 
-## Install
+## Install with a model picker
 
-Use Python 3.10 or 3.11 and FFmpeg with libmp3lame on PATH (or set FFMPEG to its executable). Clone into your user skills directory and restart Codex. The following PowerShell example uses a private working folder outside the repository. On Linux and macOS use ~/.codex/skills, python3.11 and .envs/NAME/bin/python.
+Start with Git and Python with venv and pip. Run the following in PowerShell. Enter one number or a comma-separated list of options. You decide the count and names. Empty input cancels installation.
 
 ```powershell
 git clone https://github.com/joewebkid/voice-director.git "$HOME/.codex/skills/voice-director"
-$skill = "$HOME/.codex/skills/voice-director/scripts"
+$skill = "$HOME/.codex/skills/voice-director"
 $project = "$HOME/voice-work/demo"
-py -3.10 "$skill/director.py" init $project
-py -3.10 "$skill/setup_voice.py" $project --install accent qa f5
+py "$skill/install.py" --project $project
 ```
 
-Setup creates isolated environments in the project, checks imports and saves installed versions. It needs network access and several GB. The first model loads may also download RUAccent, vocoder, speaker and ASR assets. If you already have environments, set qa_python and the individual model python paths in local.json. Run planning with the accent environment. Hardware-specific Torch/CUDA builds may need separate installation.
+The standard Codex installer copies files without running hooks. On first invocation, $voice-director asks for the selection and runs install.py. When started from another checkout, install.py also copies the skill. On Linux and macOS use python3 and ~/.codex/skills/voice-director.
+
+Setup obtains Python 3.11 through uv when invoked outside Python 3.10/3.11. It creates isolated environments, locates or installs FFmpeg, prepares RUAccent and num2words, fetches Whisper and ECAPA, then downloads selected speech weights and vocabularies. F5 and ESpeech share Vocos. Fish builds s2.cpp with CMake and downloads the tokenizer and GGUF. Provide a C++17 compiler such as Visual Studio Build Tools with C++ support for Fish. Setup leaves system compilers and drivers alone. Allow several GB of disk and internet access. Repeat the command to resume large downloads.
+
+Settings live in ~/.voice-director/profile.json. Override the directory with VOICE_DIRECTOR_HOME. Reinstall with the entire desired selection. Downloads are retained. The installer backs up an existing project local.json before updating it. Use --reuse with a trusted compatible Windows voice_extract directory to reuse F5, Vocos, environments, speech recognition, FFmpeg and Meter2.
+
+```powershell
+py "$skill/install.py" --list
+py "$skill/install.py" --models rl --dry-run
+py "$skill/install.py" --project $project --models baseline rl fish
+py "$skill/install.py" --check
+```
+
+The third command installs three models without the menu. Use just rl or any combination you choose. Use --add --models fish to extend a saved selection. Pass --project again to refresh an existing project. The saved selection becomes the run default. Restart Codex after installation.
 
 ## Prepare a scene
 
@@ -28,30 +40,29 @@ Edit scene.json and local.json. Replace the sample pilot.wav and transcript toge
 - marked fixes pronunciation. A plus precedes the stressed vowel. “Сколько ст+оит?” and “Он сто+ит” illustrate two readings. With --accent RUAccent sees adjacent turns for lines without marked. The sample has explicit marks. Remove marked to test predictions. Inspect plan.json, then correct scene.json and plan again.
 - directed contains the same words with optional bracketed acting cues for S2. Never insert these into subtitles. F5 uses marked. Confirm the stress convention of each checkpoint.
 
-## Configure engines
+## Available options
 
-Keep only the models you intend to use in local.json. Paths are relative to the project. Provide trusted files and confirm their terms before use.
-
-| Engine | Local inputs |
+| ID | Model |
 |---|---|
-| [F5](https://github.com/SWivid/F5-TTS) | Compatible Russian weights and vocabulary, optional architecture and local vocoder |
-| [ESpeech RL-V2](https://huggingface.co/ESpeech/ESpeech-TTS-1_RL-V2) | DiT checkpoint and matching vocabulary. Optional setup_voice.py PROJECT --fetch-rl after installing f5 |
-| [S2 Pro via s2.cpp](https://github.com/rodrigomatta/s2.cpp) | Build or install the CLI separately and provide the binary and compatible GGUF. CPU mode, one thread |
+| baseline | [F5 Russian V2](https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN) |
+| rl | [ESpeech RL-V2](https://huggingface.co/ESpeech/ESpeech-TTS-1_RL-V2) |
+| podcaster | [ESpeech Podcaster](https://huggingface.co/ESpeech/ESpeech-TTS-1_podcaster) |
+| fish / fish-q8 | [S2 Pro Q4_K_M or Q8_0](https://huggingface.co/subspecs/s2-pro-gguf) · [s2.cpp](https://github.com/rodrigomatta/s2.cpp) |
+| v5_ru / v5_6_ru | [Silero Russian](https://github.com/snakers4/silero-models) |
 
-Other checkpoints can use separate IDs if compatible. The optional fourth slot does not imply support for Drama 3. No weights or recordings are distributed.
+For Silero set silero_voice in the speaker entry in scene.json to aidar, baya, kseniya, xenia or eugene. It reads spoken using a stock voice. The fields audio and text are optional for a Silero-only project. Voice similarity is unavailable, so compare Silero previews separately from cloned voices. v5_6_ru also supports questions, emphasis and exclamations. Check each model’s terms. No weights are bundled.
 
 ## Compare and decide
 
 ```powershell
-py -3.10 "$skill/setup_voice.py" $project --check
-& "$project/.envs/accent/Scripts/python.exe" "$skill/director.py" plan $project --accent
-& "$project/.envs/qa/Scripts/python.exe" "$skill/director.py" run $project --models baseline rl
-py -3.10 "$skill/director.py" report $project
-py -3.10 "$skill/director.py" feedback $project --take TAKE_HASH --by Editor --note "Rushed ending"
-py -3.10 "$skill/director.py" pick $project --take TAKE_HASH --by Editor --note "Checked stress and ending"
+py "$skill/scripts/director.py" plan $project --accent
+py "$skill/scripts/director.py" run $project
+py "$skill/scripts/director.py" report $project
+py "$skill/scripts/director.py" feedback $project --take TAKE_HASH --by Editor --note "Rushed ending"
+py "$skill/scripts/director.py" pick $project --take TAKE_HASH --by Editor --note "Checked stress and ending"
 ```
 
-Use the full take hash from report.json. The runner is serial, with a lock, cooldown and timeout. Set lock to the shared lock path on a managed machine. Separate projects otherwise have separate locks. One thread is not a CPU hard cap. Use an external supervisor when thermal or CPU limits are required. The runner does not control hardware temperature or install an APK.
+Pass --models rl or a list of IDs to run a subset. Use the full take hash from report.json. The runner is serial, with a lock, cooldown and timeout. Set lock to the shared lock path on a managed machine. Separate projects otherwise have separate locks. One thread is not a CPU hard cap. Use an external supervisor when thermal or CPU limits are required. The runner does not control hardware temperature or install an APK.
 
 Audio checks use independent faster-whisper text, normalized character similarity, a reference suffix match, the final word, ECAPA voice embeddings on raw and matched-channel audio, duration, level, pitch span, pace and radio bandwidth. Radio uses a simple bandpass and compressor. A tail match flags a take for review without cutting audio. Set qa.meter2 to a trusted local folder with meter2.py, ctc/ and head.pt plus its dependencies for acoustic stress checking. Without it stress remains unverified. Pitch span alone cannot certify a question. Listen for character drift, emphasis and clipped syllables.
 
