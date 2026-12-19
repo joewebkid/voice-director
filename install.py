@@ -95,17 +95,8 @@ def prepare(root,ids,reuse=None):
     cfg['selected_models']=ids
     cfg['operator']=os.getenv('USERNAME') or os.getenv('USER') or 'editor'
     if reuse:
-        pipeline=reuse/'voice_pipeline'
-        qa=str(python_in(reuse/'.voice_eval_env'))
-        cfg.update(qa_python=qa,accent_python=qa,ffmpeg=str(pipeline/'bin/ffmpeg.exe'),
-                   lock=str(pipeline/'runs/gof2_low_load.lock'),accent_options=dict(workdir=str(pipeline/'models/ruaccent')))
-        cfg['qa'].update(asr=str(pipeline/'models/whisper-large-v3-turbo-ct2'),
-            speaker=str(pipeline/'models/ecapa-voxceleb/embedding_model.ckpt'),
-            meter2=str(pipeline/'runs/gof1_20261202/meter2'))
-        extra=root/'extra'
-        cfg['extra_paths']=[str(extra),str(reuse/'.venv/Lib/site-packages')]
-        if not (extra/'num2words').is_dir():
-            command(qa,'-m','pip','install','--target',extra,'num2words')
+        from legacy_workspace import configure
+        qa=configure(cfg,root,reuse,python_in,command)
     else:
         qa=environment(root,'qa')
         cfg.update(qa_python=qa,accent_python=environment(root,'accent'))
@@ -164,6 +155,7 @@ def main():
     parser.add_argument('--reuse',type=Path,help='Existing Windows voice_extract workspace')
     parser.add_argument('--project',type=Path)
     parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--runtime-only',action='store_true',help='Keep skill files in their current location')
     parser.add_argument('--list',action='store_true')
     parser.add_argument('--check',action='store_true',help='Check the saved installation without downloading')
     args=parser.parse_args()
@@ -183,18 +175,18 @@ def main():
         existing_profile=read(root/'profile.json')
         if args.add:
             ids=list(dict.fromkeys(existing_profile.get('selected_models',[])+ids))
-        if not args.reuse and existing_profile.get('reuse_directory'):
+        if args.add and not args.reuse and existing_profile.get('reuse_directory'):
             args.reuse=Path(existing_profile['reuse_directory'])
     target=Path(os.environ.get('CODEX_HOME',Path.home()/'.codex'))/'skills'/'voice-director'
     print('Selected:',len(ids),', '.join(ids),'Home:',root)
     if args.dry_run:return
-    if target.exists() and SOURCE!=target.resolve() and (not (target/'install.py').exists() or sha(target/'install.py')!=sha(__file__)):
+    if not args.runtime_only and target.exists() and SOURCE!=target.resolve() and (not (target/'install.py').exists() or sha(target/'install.py')!=sha(__file__)):
         raise SystemExit('Existing skill differs. Update its checkout or run its own install.py.')
     root.mkdir(parents=True,exist_ok=True)
     cfg=prepare(root,ids,args.reuse.resolve() if args.reuse else None)
     if args.reuse:cfg['reuse_directory']=str(args.reuse.resolve())
     check(cfg)
-    if not target.exists():
+    if not args.runtime_only and not target.exists():
         target.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=target.parent) as temp:
             stage=Path(temp)/'voice-director'
