@@ -1,0 +1,7 @@
+{
+  "voices":{"pilot":{"audio":"pilot.wav","text":"Слышу вас хорошо. Продолжаем полёт."}},
+  "cues":[
+    {"id":"dock-01","revision":1,"speaker":"pilot","channel":"station","before":"Корабль ещё в ремонте.","caption":"Сколько стоит ремонт?","marked":"Ск+олько ст+оит рем+онт?","directed":"[curious] Сколько стоит ремонт?","after":"Пять тысяч."},
+    {"id":"flight-02","revision":1,"speaker":"pilot","channel":"radio","before":"Сканер обнаружил корабль.","caption":"Он стоит у маяка.","marked":"Он сто+ит у маяк+а.","after":"Сохраняйте дистанцию."}
+  ]
+}
