@@ -147,49 +147,70 @@ def main():
         if cfg.get('qa_python') and Path(sys.executable).absolute()!=Path(cfg['qa_python']).absolute():
             return subprocess.run([cfg['qa_python'],'-X','utf8',str(HERE/'director.py'),'run',str(root),'--models',*names],check=True)
         import filelock
-        with filelock.FileLock(cfg.get('lock','voice.lock'),timeout=0):
-            for c in plan['cues']:
+        from contextlib import nullcontext
+        from pool import Pool,order
+        enabled=bool(cfg.get('optimized'))
+        jobs=order(plan['cues'],names) if enabled else [(c,n) for c in plan['cues'] for n in names]
+        with filelock.FileLock(cfg.get('lock','voice.lock'),timeout=0), (Pool(cfg) if enabled else nullcontext()) as pool:
+            for c,name in jobs:
+                if pool and any(Path(f).exists() for f in pool.options.get('stop_files',[])):
+                    raise RuntimeError('Queue paused')
+
                 ref=scene['voices'][c['speaker']]
-                for name in names:
-                    model=cfg['models'][name]
-                    paths=[model['weights'],*([model['vocab']] if 'vocab' in model else [])]
-                    if model['engine']!='silero':paths.append(ref['audio'])
-                    if model['engine']=='s2':paths.append(model['binary'])
-                    if model.get('tokenizer'):paths.append(model['tokenizer'])
-                    job=dict(cue=c,ref=ref,model=model,name=name,hashes={p:sha(p) for p in paths},
-                             policy=cfg['qa'],worker=sha(HERE/'worker.py'),director=sha(__file__),operator=cfg['operator'])
-                    ident=key(job)
-                    folder=Path('takes')/ident
-                    folder.mkdir(parents=True,exist_ok=True)
-                    result=folder/'result.json'
-                    if result.exists():
-                        old=read(result)
-                        if all(sha(folder/f)==v for f,v in old['outputs'].items()):continue
-                        raise ValueError('Modified take: preserve evidence and change revision')
-                    if (folder/'job.json').exists():
-                        print('Interrupted or failed take; inspect log and increment revision',ident)
-                        continue
-                    dump(folder/'job.json',job)
-                    event('started',take=ident,job=job)
-                    start=time.monotonic()
-                    try:
-                        with (folder/'run.log').open('w',encoding='utf-8') as log:
-                            for phase,python in [('synth',model.get('python',sys.executable)),('qa',cfg.get('qa_python',sys.executable))]:
-                                subprocess.run([python,'-X','utf8',str(HERE/'worker.py'),phase,str(folder)],
-                                    stdout=log,stderr=subprocess.STDOUT,check=True,timeout=cfg.get('timeout_seconds',1800))
-                        qa=read(folder/'qa.json')
-                        n=0 if model['engine']=='silero' else leak(qa['asr'],ref['text'],c['spoken'])
-                        if n:qa['issues'].append('reference_tail')
-                        qa['leaked_tokens']=n
-                        outputs={p.name:sha(p) for p in folder.iterdir() if p.suffix in ('.wav','.mp3','.json')}
-                        data=dict(take=ident,cue=c['id'],revision=c['revision'],scene=versions[c['id']],model=name,
-                            speaker=c['speaker'],channel=c['channel'],seconds_elapsed=time.monotonic()-start,outputs=outputs,qa=qa)
-                        dump(result,data)
-                        event('evaluated',**data)
-                    except Exception as exc:
-                        event('failed',take=ident,error=str(exc))
-                        print('Failed',folder,exc,file=sys.stderr)
-                    time.sleep(cfg.get('cooldown_seconds',15))
+                model=cfg['models'][name]
+                paths=[model['weights'],*([model['vocab']] if 'vocab' in model else [])]
+                if model['engine']!='silero':paths.append(ref['audio'])
+                if model['engine']=='s2':paths.append(model['binary'])
+                if model.get('tokenizer'):paths.append(model['tokenizer'])
+                job=dict(cue=c,ref=ref,model=model,name=name,hashes={p:sha(p) for p in paths},
+                         policy=cfg['qa'],worker=sha(HERE/'worker.py'),director=sha(__file__),operator=cfg['operator'])
+                if pool:
+                    job.update(optimized=cfg['optimized'],pool=sha(HERE/'pool.py'))
+                    for field in ('asr','speaker','meter2'):
+                        path=cfg['qa'].get(field)
+                        if path and Path(path).is_file():job['hashes'][path]=sha(path)
+                    for path in (model.get('vocoder'),cfg['qa'].get('asr'),cfg['qa'].get('meter2')):
+                        if path and Path(path).is_dir():
+                            for f in Path(path).rglob('*'):
+                                if f.is_file() and f.suffix not in ('.pyc','.log','.tmp'):job['hashes'][str(f)]=sha(f)
+                ident=key(job)
+                folder=Path('takes')/ident
+                folder.mkdir(parents=True,exist_ok=True)
+                result=folder/'result.json'
+                if result.exists():
+                    old=read(result)
+                    if all(sha(folder/f)==v for f,v in old['outputs'].items()):continue
+                    raise ValueError('Modified take: preserve evidence and change revision')
+                if (folder/'job.json').exists():
+                    print('Interrupted or failed take; inspect log and increment revision',ident)
+                    continue
+                dump(folder/'job.json',job)
+                event('started',take=ident,job=job)
+                start=time.monotonic()
+                try:
+                    with (folder/'run.log').open('w',encoding='utf-8') as log:
+                        for phase,python in [('synth',model.get('python',sys.executable)),('qa',cfg.get('qa_python',sys.executable))]:
+                            if pool:
+                                with pool.lease():
+                                    pool.run(phase,python,folder,job,log)
+                                    if phase=='synth' and (model.get('device')=='cuda' or model.get('layers')):
+                                        pool.stop('synth')
+                                continue
+                            subprocess.run([python,'-X','utf8',str(HERE/'worker.py'),phase,str(folder)],
+                                stdout=log,stderr=subprocess.STDOUT,check=True,timeout=cfg.get('timeout_seconds',1800))
+                    qa=read(folder/'qa.json')
+                    n=0 if model['engine']=='silero' else leak(qa['asr'],ref['text'],c['spoken'])
+                    if n:qa['issues'].append('reference_tail')
+                    qa['leaked_tokens']=n
+                    outputs={p.name:sha(p) for p in folder.iterdir() if p.suffix in ('.wav','.mp3','.json')}
+                    data=dict(take=ident,cue=c['id'],revision=c['revision'],scene=versions[c['id']],model=name,
+                        speaker=c['speaker'],channel=c['channel'],seconds_elapsed=time.monotonic()-start,outputs=outputs,qa=qa)
+                    dump(result,data)
+                    event('evaluated',**data)
+                except Exception as exc:
+                    event('failed',take=ident,error=str(exc))
+                    print('Failed',folder,exc,file=sys.stderr)
+                time.sleep(max(cfg.get('cooldown_seconds',15),pool.policy['other_stage_cooldown_seconds'] if pool and pool.guard else 0))
     events=[json.loads(line) for line in history.read_text('utf-8').splitlines()] if history.exists() else []
     rows={e['take']:e for e in events if e['event']=='evaluated' and e['scene']==versions.get(e['cue'])}
     if args.action=='feedback':

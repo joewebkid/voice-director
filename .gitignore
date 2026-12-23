@@ -16,3 +16,6 @@ local.json
 plan.json
 delivery.json
 report.json
+
+.voice-cache/
+*.s2voice

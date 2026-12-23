@@ -6,15 +6,118 @@ from director import read, dump, words, sha
 for name in ('OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS','METER2_THREADS'):
     os.environ[name]='1'
 
+import time, json, traceback, threading
+cache={}
+timing={}
+def load(name,create):
+    if name not in cache:
+        start=time.monotonic()
+        cache[name]=create()
+        timing[name]=time.monotonic()-start
+    return cache[name]
+
+def serve(phase):
+    if phase=='qa':sys.path.extend(read('local.json').get('extra_paths',[]))
+    identity=None
+    while True:
+        timer=threading.Timer(float(os.environ['VD_IDLE']),os._exit,args=(0,))
+        timer.daemon=True
+        timer.start()
+        line=sys.stdin.readline()
+        timer.cancel()
+        if not line:
+            if 'fish' in cache:
+                cache['fish'].stdin.close()
+                cache['fish'].wait()
+            return
+        folder,status=map(Path,json.loads(line))
+        try:
+            job=read(folder/'job.json')
+            for f,h in job['hashes'].items():
+                if sha(f)!=h:raise ValueError('Changed input '+f)
+            tag=(job['model'],job['ref'],job['hashes'],job['policy'],job['optimized'])
+            if identity!=tag:
+                if 'fish' in cache:
+                    cache['fish'].stdin.close()
+                    cache['fish'].wait()
+                cache.clear()
+                identity=tag
+            timing.clear()
+            begin=time.monotonic()
+            {'synth':synth,'qa':evaluate}[phase](folder,job)
+            dump(status,dict(wall=time.monotonic()-begin,loads=timing))
+        except Exception as exc:
+            traceback.print_exc()
+            dump(status,dict(error=str(exc)))
+            return
+
 def ff(*args):
     subprocess.run([os.environ.get('FFMPEG','ffmpeg'),'-nostdin','-v','error','-y','-threads','1',
                     '-filter_threads','1',*map(str,args)],check=True)
 
+def optimize(model,vocoder,m):
+    import torch
+    if hasattr(model,'_director_ready'):return
+    model._director_ready=True
+    if m.get('compile'):
+        model.transformer=torch.compile(model.transformer,dynamic=True)
+    if m.get('precision')=='fp16':
+        if m['device']!='cuda':raise ValueError('fp16 requires CUDA')
+        model.half()
+        model.mel_spec.float()
+    if m.get('vocos_cpu'):vocoder.cpu()
+    decode=vocoder.decode
+    def measured(x):
+        if x.is_cuda:torch.cuda.synchronize()
+        start=time.monotonic()
+        result=decode(x.cpu() if m.get('vocos_cpu') else x)
+        if result.is_cuda:torch.cuda.synchronize()
+        timing['decode']=time.monotonic()-start
+        return result
+    vocoder.decode=measured
+    mel=model.mel_spec.forward
+    def reference(x):
+        previous=cache.get('mel')
+        if previous is None or not torch.equal(previous[0],x):
+            cache['mel']=(x.detach().clone(),mel(x))
+        return cache['mel'][1].clone()
+    model.mel_spec.forward=reference
+    import f5_tts.model.cfm as cfm
+    from functools import lru_cache
+    original=cfm.list_str_to_idx
+    @lru_cache(maxsize=32)
+    def tokens(text,padding):
+        import json
+        return original(json.loads(text),model.vocab_char_map,padding)
+    def convert(text,vocab,*args,**kwargs):
+        if args or kwargs or vocab is not model.vocab_char_map:return original(text,vocab,*args,**kwargs)
+        return tokens(json.dumps(text),-1).clone()
+    cfm.list_str_to_idx=convert
+
+def fish_request(args,prompt,m,text,out):
+    if any(c in text for c in ('\r','\n','\x00')):raise ValueError('Pipe accepts one line')
+    proc=cache.get('fish')
+    if proc is None:
+        proc=subprocess.Popen(args+prompt,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+            env=dict(os.environ,VD_PIPE=str(int(m.get('seed',42)))))
+        cache['fish']=proc
+    proc.stdin.write((text+'\n'+str(out)+'\n').encode())
+    proc.stdin.flush()
+    for line in proc.stdout:
+        if line.strip()==b'VD_DONE':return
+        print(line.decode('utf8','replace').rstrip())
+    raise RuntimeError('Fish pipe closed')
+
 def synth(folder,j):
     m,c,r=j['model'],j['cue'],j['ref']
+    threads=j.get('optimized',{}).get('threads',1)
+    if threads not in (1,2,4,6):raise ValueError('Unsupported thread count')
     ref=folder/'ref.wav'
     if m['engine']!='silero':
-        ff('-i',r['audio'],'-ac',1,'-ar',24000,'-c:a','pcm_s16le',ref)
+        if 'pcm' in cache:ref.write_bytes(cache['pcm'])
+        else:
+            ff('-i',r['audio'],'-ac',1,'-ar',24000,'-c:a','pcm_s16le',ref)
+            if j.get('optimized'):cache['pcm']=ref.read_bytes()
         with wave.open(str(ref)) as w:
             duration=w.getnframes()/w.getframerate()
         if not .7<=duration<=11.5 or not r['text'].strip():
@@ -36,19 +139,40 @@ def synth(folder,j):
         text=c.get('directed',c['spoken'])
         if re.sub(r'\[[^][]+\]','',text).split()!=c['spoken'].split():
             raise ValueError('Directions changed the words')
-        subprocess.run([str(Path(m['binary']).resolve()),'--model',m['weights'],'--threads','1',
-                        '--tokenizer',m.get('tokenizer',str(Path(m['weights']).with_name('tokenizer.json'))),
-                        '--gpu-layers','0','--prompt-audio',str(ref),'--prompt-text',r['text'],
-                        '--text',text,'--output',str(out)],check=True)
+        from director import key
+        args=[str(Path(m['binary']).resolve()),'--model',m['weights'],'--threads',str(threads),
+              '--tokenizer',m.get('tokenizer',str(Path(m['weights']).with_name('tokenizer.json'))),
+              '--gpu-layers',str(m.get('layers',0))]
+        if m.get('layers'):
+            backend=m.get('backend','cuda')
+            if backend not in ('cuda','vulkan'):raise ValueError(backend)
+            args+=['--'+backend,'0']
+        prompt=['--prompt-audio',str(ref),'--prompt-text',r['text']]
+        if j.get('optimized'):
+            base=Path('.voice-cache').resolve()
+            base.mkdir(exist_ok=True)
+            ident=key([j['hashes'],j['worker'],m,r,sha(ref)])
+            profile=base/(ident+'.s2voice')
+            receipt=profile.with_suffix('.sha256')
+            args+=['--voice-dir',str(base),'--voice',ident]
+            if profile.exists() and receipt.exists() and receipt.read_text()==sha(profile):
+                prompt=[]
+            else:prompt+=['--save-voice']
+        if m.get('pipe') and j.get('optimized'):fish_request(args,prompt,m,text,out)
+        else:subprocess.run(args+prompt+['--text',text,'--output',str(out)],check=True)
+        if j.get('optimized') and prompt:
+            if not profile.is_file():raise RuntimeError('No Fish voice profile saved')
+            receipt.write_text(sha(profile))
     elif engine in ('f5','espeech'):
         import soundfile as sf
         import torch
-        torch.set_num_threads(1)
+        torch.set_num_threads(threads)
         options=dict(speed=m.get('speed',1.),nfe_step=m.get('steps',32),cfg_strength=2.)
         if engine=='f5':
             from f5_tts.api import F5TTS
-            model=F5TTS(model=m.get('architecture','F5TTS_v1_Base'),ckpt_file=m['weights'],
-                        vocab_file=m['vocab'],device=m['device'],vocoder_local_path=m.get('vocoder'))
+            model=load('f5',lambda:F5TTS(model=m.get('architecture','F5TTS_v1_Base'),ckpt_file=m['weights'],
+                        vocab_file=m['vocab'],device=m['device'],vocoder_local_path=m.get('vocoder')))
+            if j.get('optimized'):optimize(model.ema_model,model.vocoder,m)
             y,sr,_=model.infer(ref_file=str(ref),ref_text=r['text'],gen_text=c['marked'],
                                seed=m.get('seed',42),**options)
         else:
@@ -57,8 +181,9 @@ def synth(folder,j):
             from f5_tts.model.utils import seed_everything
             seed_everything(m.get('seed',42))
             arch=dict(dim=1024,depth=22,heads=16,ff_mult=2,text_dim=512,conv_layers=4)
-            model=load_model(DiT,arch,m['weights'],vocab_file=m['vocab'],device=m['device'])
-            vocoder=load_vocoder(is_local=bool(m.get('vocoder')),local_path=m.get('vocoder',''),device=m['device'])
+            model=load('espeech',lambda:load_model(DiT,arch,m['weights'],vocab_file=m['vocab'],device=m['device']))
+            vocoder=load('vocos',lambda:load_vocoder(is_local=bool(m.get('vocoder')),local_path=m.get('vocoder',''),device=m['device']))
+            if j.get('optimized'):optimize(model,vocoder,m)
             audio,transcript=preprocess_ref_audio_text(str(ref),r.get('marked',r['text']))
             y,sr,_=infer_process(audio,transcript,c['marked'],model,vocoder,device=m['device'],**options)
         sf.write(out,y,sr)
@@ -115,7 +240,7 @@ def evaluate(folder,j):
     import torchaudio
     c,p=j['cue'],j['policy']
     render(folder,c['channel'])
-    asr=WhisperModel(p['asr'],device='cpu',compute_type='int8',cpu_threads=1)
+    asr=load('whisper',lambda:WhisperModel(p['asr'],device='cpu',compute_type='int8',cpu_threads=1))
     segments,_=asr.transcribe(str(folder/'decoded.wav'),language='ru',condition_on_previous_text=False)
     heard=' '.join(s.text.strip() for s in segments)
     del asr
@@ -125,20 +250,26 @@ def evaluate(folder,j):
         from speechbrain.lobes.models.ECAPA_TDNN import ECAPA_TDNN
         from speechbrain.lobes.features import Fbank
         from speechbrain.processing.features import InputNormalization
-        network=ECAPA_TDNN(input_size=80,channels=[1024,1024,1024,1024,3072],
-            kernel_sizes=[5,3,3,3,1],dilations=[1,2,3,4,1],attention_channels=128,lin_neurons=192).eval()
-        network.load_state_dict(torch.load(p['speaker'],map_location='cpu',weights_only=True))
-        bank=Fbank(n_mels=80)
-        normalize=InputNormalization(norm_type='sentence',std_norm=False)
+        def speaker():
+            network=ECAPA_TDNN(input_size=80,channels=[1024,1024,1024,1024,3072],
+                kernel_sizes=[5,3,3,3,1],dilations=[1,2,3,4,1],attention_channels=128,lin_neurons=192).eval()
+            network.load_state_dict(torch.load(p['speaker'],map_location='cpu',weights_only=True))
+            bank=Fbank(n_mels=80)
+            normalize=InputNormalization(norm_type='sentence',std_norm=False)
+            return network,bank,normalize
+        network,bank,normalize=load('ecapa',speaker)
         def encode(wav):
             with torch.inference_mode():return network(normalize(bank(wav),torch.ones(1)))
     else:
         from speechbrain.inference.speaker import EncoderClassifier
         encode=EncoderClassifier.from_hparams(source=p['speaker'],savedir='.cache/speaker').encode_batch
     def emb(name):
+        if name in cache:return cache[name]
         x,sr=sf.read(folder/name,dtype='float32',always_2d=True)
         mono=torch.from_numpy(x.mean(axis=1)).unsqueeze(0)
-        return encode(torchaudio.functional.resample(mono,sr,16000)).flatten()
+        value=encode(torchaudio.functional.resample(mono,sr,16000)).flatten()
+        if name in ('ref.wav','matched.wav'):cache[name]=value
+        return value
     def cosine(a,b):
         v=float(torch.cosine_similarity(emb(a),emb(b),dim=0))
         if not math.isfinite(v):raise ValueError('Invalid voice embedding')
@@ -163,6 +294,9 @@ def evaluate(folder,j):
     dump(folder/'qa.json',metrics(folder,j,heard,voice,raw,flags))
 
 if __name__=='__main__':
+    if sys.argv[1:2]==['serve']:
+        serve(sys.argv[2])
+        sys.exit()
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase',choices=['synth','qa'])
