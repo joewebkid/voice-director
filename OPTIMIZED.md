@@ -15,7 +15,7 @@ Increment the cue revision for a new performance. A positive cue speed overrides
 the F5 or ESpeech model speed for that cue. Use 0.5 only for a brief phrase
 whose end gets cut off, then review the result.
 
-QA keeps CPU INT8 Whisper and ECAPA in one worker across speakers and engines
+CPU QA can keep INT8 Whisper and ECAPA in one worker across speakers and engines
 while its policy and QA files are unchanged. Reference embeddings are keyed
 by actual audio content. Each stage checks its own inputs. The parent records
 hashes for both stages. A change to a QA asset starts a new QA worker.
@@ -53,3 +53,21 @@ running Whisper in a separate CUDA INT8/FP32 process. options.cuda_bin can
 point to a directory with compatible cuDNN and cuBLAS libraries. The child
 exits before CPU scoring. A CUDA ASR error triggers CPU INT8 transcription
 and is recorded in qa-timing.json. A successful GPU pass writes asr-cuda.json.
+
+
+## Read-only checks
+
+Use `python -B -X utf8 scripts/status.py` for the machine profile or append a
+project path and optionally `--models rl fish`. The output describes requested
+devices. It does not establish current availability, CUDA execution or a free
+lock. A false stop_file_present covers only the configured stop files.
+Check the relevant external queue independently. Machine settings apply only
+when every requested ID matches. Explicit project options take precedence.
+
+A single Russian line on a 4 GiB GTX 1050 Ti used 8 GPU layers and a CPU codec.
+Synthesis took about 308 seconds and the full QA stage about 100 seconds,
+including 9.5 seconds for the Whisper subprocess. The measured cycle including
+cooling took about 454 seconds versus 921 seconds with the earlier CPU setup.
+Both synthesis and ASR changed, and generated durations differed. These values
+are evidence for this configuration only. A fresh standalone setup does not
+include that custom Fish binary. Reuse an existing compatible installation.

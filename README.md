@@ -86,6 +86,10 @@ Scores weight text 55%, delivered voice 30% and raw voice 15%. Only candidates w
 - report.json compares current candidates and counts evaluated, passed and picked per voice and model. Compare equal sets of lines. This is a decision history, not a trained selector.
 - delivery.json lists current selections with caption, duration, destination and checksum. Replan and rebuild the report after changes. Keep old takes for comparison. No automatic release.
 
+## Check settings without synthesis
+
+Run `python -B -X utf8 scripts/status.py` in the skill folder. Append the project path and optionally `--models rl fish` to resolve project settings. For actual devices and fallback inspect the take logs. See [worker configuration](OPTIMIZED.md) for CUDA handoff, hybrid Fish and short-line retries.
+
 ## Verification
 
-Run python -m unittest discover -s tests with num2words installed. Tests use synthetic metadata, not neural inference. Validate the full stack on one short authorized line before scaling up. Fresh GPU installs and end-to-end inference across all engines have not been verified here.
+Install requirements-test.txt and run `python -m unittest discover -s tests`. These tests do not run neural inference. A validated local deployment does not establish compatibility on a fresh machine.
