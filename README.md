@@ -6,6 +6,17 @@ Run one local speech model or compare any number of selected models on the same 
 
 The documentation is bilingual. The pronunciation and recognition workflow targets Russian.
 
+## Shared installer
+
+[Choose one installation method](https://github.com/joewebkid/codex-skills). Git, Codex CLI, Node.js 22.16+.
+
+```sh
+npx github:joewebkid/codex-skills install voice-director --en
+npx github:joewebkid/codex-skills setup voice-director --en
+```
+
+Local speech production. Run `setup voice-director` with Python and select models before downloading. For a quick test choose v5_ru and set the pilot entry in scene.json to `{"silero_voice":"baya"}`.
+
 ## Install with a model picker
 
 Start with Git and Python with venv and pip. Run the following in PowerShell. Enter one number or a comma-separated list of options. You decide the count and names. Empty input cancels installation.
