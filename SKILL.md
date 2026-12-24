@@ -13,6 +13,15 @@ For installation, first use, or a request to change models, look for profile.jso
 
 Use the skill's absolute install.py path with --models followed by their IDs and --project followed by the private project path. Complete setup including runtime, shared QA, FFmpeg, weights, vocabulary/tokenizer and any chosen native backend. On Windows use --reuse only for a verified compatible voice_extract workspace. Verify the resulting profile, report actual installed IDs and distinguish installation from synthesis. If the standard Codex installer only copied files, perform this setup on first invocation. Do not silently run a test generation. For subsequent runs use the saved selection or an explicit subset, and allow changes. For Silero ask for the stock voice and treat it as a preview without identity matching.
 
+## Local deployment
+
+Use the installed director.py run command for configured workers. Check the
+machine-local runtime.json and the project selection before estimating device
+use. Keep the chosen voices, revisions, seed, steps and QA thresholds. See
+[worker configuration](OPTIMIZED.md). If a very short F5 or ESpeech take
+loses its ending, use a separate revision with cue speed 0.5 when a retry is
+authorized. Do not slow an entire scene. Preserve the previous result.
+
 ## Production
 
 1. Inspect the project's working queue, source IDs, review history, current parent, caps and available hardware. Preserve approved takes. On an existing managed pipeline use its lock, thermal watchdog and resource supervisor. The standalone runner does not provide hard caps. Never launch competing heavy jobs.

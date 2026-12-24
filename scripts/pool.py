@@ -2,6 +2,7 @@
 import os, sys, time, subprocess, tempfile, importlib, contextlib
 from pathlib import Path
 from director import read, dump, key
+from runtime_config import identity
 
 def order(cues,names):
     return [(c,n) for n in names for c in sorted(cues,key=lambda x:(x['speaker'],len(x['spoken'])))]
@@ -14,9 +15,13 @@ class Pool:
         self.tmp=tempfile.TemporaryDirectory()
         self.base=Path(self.tmp.name)
         self.guard=None
+        if self.options.get('require_guard') and not cfg.get('reuse_directory'):
+            raise RuntimeError('Resource supervisor is missing')
         if cfg.get('reuse_directory'):
             sys.path.insert(0,str(Path(cfg['reuse_directory'])/'voice_pipeline'))
             self.guard=importlib.import_module('gof2_resource_limits')
+            if not self.guard.enabled() and self.options.get('require_guard'):
+                raise RuntimeError('Resource supervisor is disabled')
             if self.guard.enabled():
                 policy=read(self.guard.POLICY)
                 self.guard.CPU_RATE=int(policy['cpu_percent_hard_cap']*100)
@@ -68,16 +73,28 @@ class Pool:
             return
         import msvcrt,psutil
         if any((proc.info['name'] or '').lower() in ('strata-engine.exe','llama-server.exe') for proc in psutil.process_iter(['name'])):
-            raise RuntimeError('External engine active')
+            raise BlockingIOError('External engine active')
         if any(Path(p).exists() for p in self.options.get('busy_flags',[])):
             raise RuntimeError('External queue busy')
         with open(path,'r+b') as f:
             msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
             yield
 
+    def preflight(self,model):
+        import psutil
+        if psutil.virtual_memory().available<5*2**30:
+            for k in list(self.workers):self.stop(k)
+            if psutil.virtual_memory().available<5*2**30:raise MemoryError('Low RAM')
+        if self.guard:
+            sample=self.guard.gpu_sample()
+            reason=self.guard.admission(sample,'synthesize')
+            if reason:raise BlockingIOError(reason)
+            if model.get('device')=='cuda' and sample['gpu_free_mb']<2400:
+                raise BlockingIOError('Insufficient GPU reserve')
+
     def run(self,phase,exe,folder,job,log):
         import psutil
-        group=key([exe,job['model'] if phase=='synth' else job['policy'],job['hashes'],job.get('ref'),job.get('optimized')])
+        group=key([exe,identity(phase,job)])
         if phase in self.workers:
             old,process,_=self.workers[phase]
             if old!=group or process.poll() is not None:self.stop(phase)
@@ -131,7 +148,7 @@ class Pool:
                         elif paused and temp<=self.guard.GPU_RESUME:self.guard.resume_tree(paused);paused=[]
                     if psutil.virtual_memory().available<1536*2**20:raise MemoryError()
                     if self.options.get('gpu_lock') and any((proc.info['name'] or '').lower()=='strata-engine.exe' for proc in psutil.process_iter(['name'])):
-                        raise RuntimeError('Strata active')
+                        raise BlockingIOError('Strata active')
                 time.sleep(.2)
             result=read(status)
             if 'error' in result:raise RuntimeError(result['error'])

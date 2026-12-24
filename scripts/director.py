@@ -149,9 +149,15 @@ def main():
         import filelock
         from contextlib import nullcontext
         from pool import Pool,order
+        from runtime_config import configure,accelerated,prior_takes,reuse_prior,stage_inputs
+        runtime=configure(cfg,names)
         enabled=bool(cfg.get('optimized'))
+        if runtime:
+            for name in names:
+                print(name,'Fish CPU pipe' if cfg['models'][name]['engine']=='s2' else 'CUDA FP32',flush=True)
         jobs=order(plan['cues'],names) if enabled else [(c,n) for c in plan['cues'] for n in names]
         with filelock.FileLock(cfg.get('lock','voice.lock'),timeout=0), (Pool(cfg) if enabled else nullcontext()) as pool:
+            legacy=prior_takes() if runtime else {}
             for c,name in jobs:
                 if pool and any(Path(f).exists() for f in pool.options.get('stop_files',[])):
                     raise RuntimeError('Queue paused')
@@ -164,15 +170,15 @@ def main():
                 if model.get('tokenizer'):paths.append(model['tokenizer'])
                 job=dict(cue=c,ref=ref,model=model,name=name,hashes={p:sha(p) for p in paths},
                          policy=cfg['qa'],worker=sha(HERE/'worker.py'),director=sha(__file__),operator=cfg['operator'])
+                if runtime:
+                    if reuse_prior(legacy,job):continue
+                    model=job['model']=accelerated(model,runtime['models'][name])
+                    if model['engine']=='s2':
+                        job['hashes'].pop(cfg['models'][name]['binary'],None)
+                        job['hashes'][model['binary']]=sha(model['binary'])
                 if pool:
-                    job.update(optimized=cfg['optimized'],pool=sha(HERE/'pool.py'))
-                    for field in ('asr','speaker','meter2'):
-                        path=cfg['qa'].get(field)
-                        if path and Path(path).is_file():job['hashes'][path]=sha(path)
-                    for path in (model.get('vocoder'),cfg['qa'].get('asr'),cfg['qa'].get('meter2')):
-                        if path and Path(path).is_dir():
-                            for f in Path(path).rglob('*'):
-                                if f.is_file() and f.suffix not in ('.pyc','.log','.tmp'):job['hashes'][str(f)]=sha(f)
+                    job.update(optimized=cfg['optimized'],pool=sha(HERE/'pool.py'),runtime=sha(HERE/'runtime_config.py'))
+                    stage_inputs(job,cfg.get('ffmpeg'))
                 ident=key(job)
                 folder=Path('takes')/ident
                 folder.mkdir(parents=True,exist_ok=True)
@@ -184,6 +190,8 @@ def main():
                 if (folder/'job.json').exists():
                     print('Interrupted or failed take; inspect log and increment revision',ident)
                     continue
+                if pool:
+                    with pool.lease():pool.preflight(model)
                 dump(folder/'job.json',job)
                 event('started',take=ident,job=job)
                 start=time.monotonic()
@@ -210,6 +218,7 @@ def main():
                 except Exception as exc:
                     event('failed',take=ident,error=str(exc))
                     print('Failed',folder,exc,file=sys.stderr)
+                    if pool and isinstance(exc,(BlockingIOError,MemoryError)):raise
                 time.sleep(max(cfg.get('cooldown_seconds',15),pool.policy['other_stage_cooldown_seconds'] if pool and pool.guard else 0))
     events=[json.loads(line) for line in history.read_text('utf-8').splitlines()] if history.exists() else []
     rows={e['take']:e for e in events if e['event']=='evaluated' and e['scene']==versions.get(e['cue'])}

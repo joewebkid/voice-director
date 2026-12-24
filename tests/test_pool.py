@@ -60,7 +60,7 @@ for line in sys.stdin:
     def test_busy_engine(self):
         with Pool(dict(optimized=dict(gpu_lock='unused'))) as pool:
             with patch('psutil.process_iter',return_value=[SimpleNamespace(info=dict(name='strata-engine.exe'))]):
-                with self.assertRaisesRegex(RuntimeError,'External engine'):
+                with self.assertRaisesRegex(BlockingIOError,'External engine'):
                     with pool.lease():self.fail('acquired busy device')
 
     def test_espeech_staging(self):

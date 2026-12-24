@@ -17,6 +17,7 @@ def load(name,create):
     return cache[name]
 
 def serve(phase):
+    from runtime_config import identity as cache_identity,stage_hashes
     if phase=='qa':sys.path.extend(read('local.json').get('extra_paths',[]))
     identity=None
     while True:
@@ -33,9 +34,9 @@ def serve(phase):
         folder,status=map(Path,json.loads(line))
         try:
             job=read(folder/'job.json')
-            for f,h in job['hashes'].items():
+            for f,h in stage_hashes(phase,job).items():
                 if sha(f)!=h:raise ValueError('Changed input '+f)
-            tag=(job['model'],job['ref'],job['hashes'],job['policy'],job['optimized'])
+            tag=cache_identity(phase,job)
             if identity!=tag:
                 if 'fish' in cache:
                     cache['fish'].stdin.close()
@@ -185,7 +186,10 @@ def synth(folder,j):
         import soundfile as sf
         import torch
         torch.set_num_threads(threads)
-        options=dict(speed=m.get('speed',1.),nfe_step=m.get('steps',32),cfg_strength=2.)
+        speed=c.get('speed',m.get('speed',1.))
+        if not isinstance(speed,(float,int)) or not math.isfinite(speed) or speed<=0:
+            raise ValueError('Invalid speech speed')
+        options=dict(speed=speed,nfe_step=m.get('steps',32),cfg_strength=2.)
         if engine=='f5':
             from f5_tts.api import F5TTS
             model=load('f5',lambda:F5TTS(model=m.get('architecture','F5TTS_v1_Base'),ckpt_file=m['weights'],
@@ -251,6 +255,13 @@ def metrics(folder,j,heard,voice,raw_voice,stress):
                 syllables_per_sec=pace,pitch_span_st=span,stress_flags=stress,issues=issues,warnings=warnings,
                 score=round(.55*sim+.30*(voice or 0)+.15*(raw_voice or 0),5))
 
+def stress_index(token,marked_index):
+    explicit=marked_index(token)
+    word=token.lower()
+    if explicit is None and word.count('ё')==1 and '-' not in word:
+        return len(re.findall('[аеёиоуыэюя]',word.split('ё')[0]))
+    return explicit
+
 def evaluate(folder,j):
     import torch, soundfile as sf
     torch.set_num_threads(1)
@@ -282,11 +293,16 @@ def evaluate(folder,j):
         from speechbrain.inference.speaker import EncoderClassifier
         encode=EncoderClassifier.from_hparams(source=p['speaker'],savedir='.cache/speaker').encode_batch
     def emb(name):
-        if name in cache:return cache[name]
+        reference=name in ('ref.wav','matched.wav')
+        cache_key=('embedding',sha(folder/name)) if reference else None
+        if reference and cache_key in cache:return cache[cache_key]
         x,sr=sf.read(folder/name,dtype='float32',always_2d=True)
         mono=torch.from_numpy(x.mean(axis=1)).unsqueeze(0)
         value=encode(torchaudio.functional.resample(mono,sr,16000)).flatten()
-        if name in ('ref.wav','matched.wav'):cache[name]=value
+        if reference:
+            keys=[k for k in cache if isinstance(k,tuple) and k[0]=='embedding']
+            if len(keys)>=32:cache.pop(keys[0])
+            cache[cache_key]=value
         return value
     def cosine(a,b):
         v=float(torch.cosine_similarity(emb(a),emb(b),dim=0))
@@ -298,7 +314,7 @@ def evaluate(folder,j):
     if p.get('meter2'):
         base=Path(p['meter2']).resolve()
         os.environ.update(METER2_CTC=str(base/'ctc'),METER2_HEAD=str(base/'head.pt'))
-        sys.path.insert(0,str(base))
+        if str(base) not in sys.path:sys.path.insert(0,str(base))
         import meter2
         x,sr=sf.read(folder/'decoded.wav',dtype='float32')
         measured=meter2.judge(x,sr,c['marked'])
@@ -307,7 +323,7 @@ def evaluate(folder,j):
         flags=[]
         for token,w in zip(tokens,measured):
             if len(re.findall('[аеёиоуыэюя]',token,re.I))<2:continue
-            desired=meter2.marked_index(token)
+            desired=stress_index(token,meter2.marked_index)
             if desired is None or w.get('best')!=desired or w.get('align',0)<.5:flags.append(token)
     dump(folder/'qa.json',metrics(folder,j,heard,voice,raw,flags))
 
