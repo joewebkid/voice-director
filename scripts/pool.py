@@ -31,19 +31,30 @@ class Pool:
         _,p,log=item
         try:
             if p.poll() is None:
+                children=[]
                 p.stdin.close()
-                try:p.wait(2)
+                # Windows venv launchers can exit before the Torch process releases its log.
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    children=psutil.Process(p.pid).children(True)
+                try:p.wait(30)
                 except subprocess.TimeoutExpired:
                     with contextlib.suppress(psutil.NoSuchProcess):
                         for child in reversed(psutil.Process(p.pid).children(True)):
                             with contextlib.suppress(psutil.NoSuchProcess):child.kill()
                     p.kill()
                     p.wait()
+                if children:psutil.wait_procs(children,timeout=5)
         finally:log.close()
 
     def close(self):
         for phase in list(self.workers):self.stop(phase)
-        self.tmp.cleanup()
+        for attempt in range(10):
+            try:
+                self.tmp.cleanup()
+                break
+            except (PermissionError,NotADirectoryError):
+                if attempt==9:raise
+                time.sleep(.5)
 
     def __enter__(self):return self
     def __exit__(self,*args):self.close()
