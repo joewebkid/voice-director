@@ -62,3 +62,17 @@ for line in sys.stdin:
             with patch('psutil.process_iter',return_value=[SimpleNamespace(info=dict(name='strata-engine.exe'))]):
                 with self.assertRaisesRegex(RuntimeError,'External engine'):
                     with pool.lease():self.fail('acquired busy device')
+
+    def test_espeech_staging(self):
+        from worker import load_espeech
+        from unittest.mock import Mock
+        loader=Mock()
+        model=dict(device='cuda',weights='model.pt',vocab='vocab')
+        network=load_espeech(loader,'DiT',{},model,True)
+        loader.assert_called_once_with('DiT',{},'model.pt',vocab_file='vocab',device='cpu')
+        network.to.assert_called_once_with('cuda')
+        network.half.assert_not_called()
+        loader.reset_mock()
+        load_espeech(loader,'DiT',{},model,False)
+        self.assertEqual(loader.call_args.kwargs['device'],'cuda')
+        network.to.assert_not_called()

@@ -94,6 +94,20 @@ def optimize(model,vocoder,m):
         return tokens(json.dumps(text),-1).clone()
     cfm.list_str_to_idx=convert
 
+def load_espeech(loader,architecture,params,model,optimized):
+    # The checkpoint includes training weights as well as EMA weights.
+    # Materialize only the selected network on a small GPU.
+    device=model['device']
+    stage=optimized and device.startswith('cuda')
+    network=loader(architecture,params,model['weights'],vocab_file=model['vocab'],
+                   device='cpu' if stage else device)
+    if stage:
+        if model.get('precision')=='fp16':
+            network.half()
+            network.mel_spec.float()
+        network.to(device)
+    return network
+
 def fish_request(args,prompt,m,text,out):
     if any(c in text for c in ('\r','\n','\x00')):raise ValueError('Pipe accepts one line')
     proc=cache.get('fish')
@@ -101,10 +115,13 @@ def fish_request(args,prompt,m,text,out):
         proc=subprocess.Popen(args+prompt,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
             env=dict(os.environ,VD_PIPE=str(int(m.get('seed',42)))))
         cache['fish']=proc
+    else:timing['fish_reused']=True
     proc.stdin.write((text+'\n'+str(out)+'\n').encode())
     proc.stdin.flush()
     for line in proc.stdout:
-        if line.strip()==b'VD_DONE':return
+        if line.strip()==b'VD_DONE':
+            if not out.is_file() or out.stat().st_size<=44:raise RuntimeError('Empty Fish response')
+            return
         print(line.decode('utf8','replace').rstrip())
     raise RuntimeError('Fish pipe closed')
 
@@ -157,6 +174,7 @@ def synth(folder,j):
             args+=['--voice-dir',str(base),'--voice',ident]
             if profile.exists() and receipt.exists() and receipt.read_text()==sha(profile):
                 prompt=[]
+                timing['fish_profile_hit']=True
             else:prompt+=['--save-voice']
         if m.get('pipe') and j.get('optimized'):fish_request(args,prompt,m,text,out)
         else:subprocess.run(args+prompt+['--text',text,'--output',str(out)],check=True)
@@ -181,7 +199,7 @@ def synth(folder,j):
             from f5_tts.model.utils import seed_everything
             seed_everything(m.get('seed',42))
             arch=dict(dim=1024,depth=22,heads=16,ff_mult=2,text_dim=512,conv_layers=4)
-            model=load('espeech',lambda:load_model(DiT,arch,m['weights'],vocab_file=m['vocab'],device=m['device']))
+            model=load('espeech',lambda:load_espeech(load_model,DiT,arch,m,j.get('optimized')))
             vocoder=load('vocos',lambda:load_vocoder(is_local=bool(m.get('vocoder')),local_path=m.get('vocoder',''),device=m['device']))
             if j.get('optimized'):optimize(model,vocoder,m)
             audio,transcript=preprocess_ref_audio_text(str(ref),r.get('marked',r['text']))
