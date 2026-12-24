@@ -42,3 +42,14 @@ system-wide GPU memory for the 4 GiB test device. These are sampled estimates.
 
 The optional pipe flag requires a compatible local build of the Fish CLI.
 Standard binaries must leave this flag disabled.
+
+## CUDA handoff
+
+For a CUDA-enabled VD_PIPE build, set a positive layers count in the local
+Fish runtime entry. The codec stays on CPU. The tested SM 6.1 host used 8
+layers. Set options.fish_cuda_bin to the local CUDA DLL directory.
+With options.whisper_cuda enabled, the supervisor closes synthesis before
+running Whisper in a separate CUDA INT8/FP32 process. options.cuda_bin can
+point to a directory with compatible cuDNN and cuBLAS libraries. The child
+exits before CPU scoring. A CUDA ASR error triggers CPU INT8 transcription
+and is recorded in qa-timing.json. A successful GPU pass writes asr-cuda.json.

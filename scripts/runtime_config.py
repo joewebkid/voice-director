@@ -22,7 +22,9 @@ def accelerated(model,spec):
         exe=Path(spec['binary'])
         for name,digest in spec['files'].items():
             if sha(exe.parent/name)!=digest:raise ValueError('Fish runtime changed: '+name)
-        return dict(model,binary=str(exe),pipe=True,seed=model.get('seed',42),layers=0)
+        layers=int(spec.get('layers',0))
+        if layers<0:raise ValueError('Specify a bounded GPU layer count')
+        return dict(model,binary=str(exe),pipe=True,seed=model.get('seed',42),layers=layers,backend='cuda')
     return dict(model,device='cuda',precision='fp32')
 
 def prior_takes():

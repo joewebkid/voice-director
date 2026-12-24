@@ -94,6 +94,8 @@ class Pool:
 
     def run(self,phase,exe,folder,job,log):
         import psutil
+        if phase=='qa' and self.options.get('whisper_cuda'):
+            self.stop('synth')
         group=key([exe,identity(phase,job)])
         if phase in self.workers:
             old,process,_=self.workers[phase]

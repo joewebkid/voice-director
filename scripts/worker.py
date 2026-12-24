@@ -164,7 +164,10 @@ def synth(folder,j):
         if m.get('layers'):
             backend=m.get('backend','cuda')
             if backend not in ('cuda','vulkan'):raise ValueError(backend)
-            args+=['--'+backend,'0']
+            args+=['--'+backend,'0','--codec-cpu']
+            lib=j.get('optimized',{}).get('fish_cuda_bin')
+            if lib and lib not in os.environ['PATH'].split(os.pathsep):
+                os.environ['PATH']=lib+os.pathsep+os.environ['PATH']
         prompt=['--prompt-audio',str(ref),'--prompt-text',r['text']]
         if j.get('optimized'):
             base=Path('.voice-cache').resolve()
@@ -262,17 +265,47 @@ def stress_index(token,marked_index):
         return len(re.findall('[аеёиоуыэюя]',word.split('ё')[0]))
     return explicit
 
+def transcribe(asr,folder):
+    segments,_=asr.transcribe(str(folder/'decoded.wav'),language='ru',condition_on_previous_text=False)
+    return ' '.join(s.text.strip() for s in segments)
+
+def cuda_whisper(folder):
+    # This process owns the entire CUDA context and exits before CPU scoring.
+    sys.path.extend(read('local.json').get('extra_paths',[]))
+    job=read(folder/'job.json')
+    lib=job['optimized'].get('cuda_bin')
+    handle=None
+    if lib:
+        os.environ['PATH']=lib+os.pathsep+os.environ.get('PATH','')
+        if os.name=='nt':handle=os.add_dll_directory(lib)
+    from faster_whisper import WhisperModel
+    asr=WhisperModel(job['policy']['asr'],device='cuda',compute_type='int8_float32',cpu_threads=1)
+    if asr.model.device!='cuda':raise RuntimeError('Whisper CUDA unavailable')
+    dump(folder/'asr-cuda.json',dict(device=asr.model.device,compute=asr.model.compute_type,
+                                    text=transcribe(asr,folder)))
+
+def recognize(folder,j):
+    if j.get('optimized',{}).get('whisper_cuda'):
+        start=time.monotonic()
+        result=subprocess.run([sys.executable,'-X','utf8',str(Path(__file__).resolve()),'whisper',str(folder)])
+        timing['asr_cuda_seconds']=time.monotonic()-start
+        if result.returncode==0:
+            timing['asr_device']='cuda'
+            return read(folder/'asr-cuda.json')['text']
+        timing['cuda_error']=result.returncode
+        print('CUDA ASR failed, using CPU INT8',flush=True)
+    from faster_whisper import WhisperModel
+    timing['asr_device']='cpu'
+    asr=load('whisper',lambda:WhisperModel(j['policy']['asr'],device='cpu',compute_type='int8',cpu_threads=1))
+    return transcribe(asr,folder)
+
 def evaluate(folder,j):
     import torch, soundfile as sf
     torch.set_num_threads(1)
-    from faster_whisper import WhisperModel
     import torchaudio
     c,p=j['cue'],j['policy']
     render(folder,c['channel'])
-    asr=load('whisper',lambda:WhisperModel(p['asr'],device='cpu',compute_type='int8',cpu_threads=1))
-    segments,_=asr.transcribe(str(folder/'decoded.wav'),language='ru',condition_on_previous_text=False)
-    heard=' '.join(s.text.strip() for s in segments)
-    del asr
+    heard=recognize(folder,j)
     stock=j['model']['engine']=='silero'
     if stock:pass
     elif Path(p['speaker']).is_file():
@@ -328,6 +361,9 @@ def evaluate(folder,j):
     dump(folder/'qa.json',metrics(folder,j,heard,voice,raw,flags))
 
 if __name__=='__main__':
+    if sys.argv[1:2]==['whisper']:
+        cuda_whisper(Path(sys.argv[2]))
+        sys.exit()
     if sys.argv[1:2]==['serve']:
         serve(sys.argv[2])
         sys.exit()

@@ -61,3 +61,23 @@ class RuntimeTest(unittest.TestCase):
                 (folder/'job.json').write_bytes(b'changed')
                 with self.assertRaises(ValueError):reuse_prior(index,j)
             finally:os.chdir(prev)
+
+    def test_hybrid_layers(self):
+        with tempfile.TemporaryDirectory() as t:
+            binary=Path(t)/'s2.exe'
+            binary.write_bytes(b'fake')
+            spec=dict(binary=str(binary),files={'s2.exe':sha(binary)},layers=8)
+            m=accelerated(dict(engine='s2',seed=5426),spec)
+            self.assertEqual((m['layers'],m['backend'],m['seed']),(8,'cuda',5426))
+            binary.write_bytes(b'changed')
+            with self.assertRaises(ValueError):accelerated(dict(engine='s2'),spec)
+
+    def test_asr_fallback(self):
+        import worker
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        asr=Mock()
+        asr.transcribe.return_value=([SimpleNamespace(text='ok')],None)
+        with patch.object(worker,'cache',{}),patch.object(worker,'timing',{}),patch.dict(sys.modules,{'faster_whisper':SimpleNamespace(WhisperModel=Mock(return_value=asr))}),patch.object(worker.subprocess,'run',return_value=SimpleNamespace(returncode=1)):
+            self.assertEqual(worker.recognize(Path('.'),dict(optimized=dict(whisper_cuda=True),policy=dict(asr='local'))),'ok')
+            self.assertEqual(worker.timing['asr_device'],'cpu')

@@ -154,7 +154,8 @@ def main():
         enabled=bool(cfg.get('optimized'))
         if runtime:
             for name in names:
-                print(name,'Fish CPU pipe' if cfg['models'][name]['engine']=='s2' else 'CUDA FP32',flush=True)
+                fish='Fish CPU + CUDA' if runtime['models'][name].get('layers') else 'Fish CPU pipe'
+                print(name,fish if cfg['models'][name]['engine']=='s2' else 'CUDA FP32',flush=True)
         jobs=order(plan['cues'],names) if enabled else [(c,n) for c in plan['cues'] for n in names]
         with filelock.FileLock(cfg.get('lock','voice.lock'),timeout=0), (Pool(cfg) if enabled else nullcontext()) as pool:
             legacy=prior_takes() if runtime else {}
